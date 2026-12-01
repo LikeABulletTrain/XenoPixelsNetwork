@@ -46,6 +46,8 @@ public final class V3Travel {
         int timeout = timeoutTicks(player.distanceTo(target), speed);
         if (timeout <= 0) return false;
         fighter.travelTarget = target.getUUID();
+        fighter.launchedTargetChase = false;
+        fighter.queuedChaseTapUntil = -1;
         fighter.travelOffset = offset;
         fighter.travelSpeed = speed;
         fighter.travelStartTick = now;
@@ -109,6 +111,8 @@ public final class V3Travel {
         fighter.travelPose = null;
         net.bullettrain.xenopixelsmod.combat.v2.V2TravelPose.end(player, pose);
         fighter.travelTarget = null;
+        fighter.launchedTargetChase = false;
+        fighter.queuedChaseTapUntil = -1;
         fighter.travelWait = fighter.travelBlocked = 0;
         V3ChunkWindow.release(player);
     }

@@ -1,22 +1,30 @@
 package net.bullettrain.xenopixelsmod.space.pod;
 
 import com.mojang.authlib.GameProfile;
+import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import dev.ryanhcode.sable.sublevel.storage.SubLevelRemovalReason;
 import net.bullettrain.xenopixelsmod.XenoPixelsMod;
+import net.bullettrain.xenopixelsmod.aero.seat.XenoPilotSeatEntity;
 import net.bullettrain.xenopixelsmod.config.XenoSpaceConfig;
 import net.bullettrain.xenopixelsmod.item.ModsItems;
 import net.bullettrain.xenopixelsmod.space.pod.transfer.PodRiderBinding;
 import net.bullettrain.xenopixelsmod.space.pod.transfer.PodTransferTransaction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.Connection;
+import net.minecraft.network.PacketSendListener;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.CommonListenerCookie;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.Vec3;
-import net.neoforged.neoforge.common.util.FakePlayer;
-import net.neoforged.neoforge.common.util.FakePlayerFactory;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -35,7 +43,14 @@ public final class SpacePodLaunchGameTests {
         ServerLevel level = helper.getLevel();
         UUID playerId = UUID.randomUUID();
         String playerName = "XPL_" + playerId.toString().replace("-", "").substring(0, 8);
-        FakePlayer player = FakePlayerFactory.get(level, new GameProfile(playerId, playerName));
+        var profile = new GameProfile(playerId, playerName);
+        ServerPlayer player = new ServerPlayer(level.getServer(), level, profile, ClientInformation.createDefault());
+        // NeoForge's FakePlayer refuses all mounts.
+        player.connection = new ServerGamePacketListenerImpl(level.getServer(), new Connection(PacketFlow.SERVERBOUND),
+                player, CommonListenerCookie.createInitial(profile, false)) {
+            @Override
+            public void send(Packet<?> packet, PacketSendListener listener) {}
+        };
         level.addNewPlayer(player);
         XenoSpaceConfig.Data previousConfig = XenoSpaceConfig.snapshot();
         ServerSubLevel[] created = new ServerSubLevel[1];
@@ -53,6 +68,9 @@ public final class SpacePodLaunchGameTests {
         };
 
         try {
+            XenoSpaceConfig.Data disabledConfig = XenoSpaceConfig.snapshot();
+            disabledConfig.enabled = false;
+            XenoSpaceConfig.apply(disabledConfig);
             helper.assertTrue(SpacePodLifecycle.requestLaunch(player) == SpacePodLifecycle.Request.SPACE_DISABLED,
                     "the production launch gate refuses builds while the space master switch is off");
             helper.assertTrue("Classic Egg Pod Capsule".equals(ModsItems.SPACE_POD_CAPSULE.get()
@@ -90,6 +108,9 @@ public final class SpacePodLaunchGameTests {
                 UUID verifiedPodId = PodTransferTransaction.podId(tracked);
                 helper.assertTrue(!tracked.isRemoved() && tracked.getLevel() == level,
                         "the launch creates a live Sable pod in the rider's dimension");
+                helper.assertTrue(player.getVehicle() instanceof XenoPilotSeatEntity seat
+                                && Sable.HELPER.getContaining(seat) == tracked,
+                        "the launch mounts the pilot on a seat retained inside the moving Sable plot");
                 cleanup.run();
                 XenoPixelsMod.LOGGER.info("P15 Classic Egg launch GameTest PASS pod={} dimension={}",
                         verifiedPodId, level.dimension().location());

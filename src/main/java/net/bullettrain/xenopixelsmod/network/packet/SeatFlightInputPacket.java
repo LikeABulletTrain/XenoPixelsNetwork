@@ -136,7 +136,7 @@ public class SeatFlightInputPacket {
 
             if (rateLimited(player)) return;
 
-            seat.input().accept(
+            seat.acceptInputFrame(
                     msg.throttlePercent / 100.0,
                     msg.yawCentiDeg / 100.0,
                     msg.pitchCentiDeg / 100.0,
@@ -148,7 +148,7 @@ public class SeatFlightInputPacket {
                     msg.flapPercent / 100.0,
                     (msg.flags & FLAG_AIR_BRAKE) != 0,
                     (msg.flags & FLAG_AUTO_LEVEL) != 0,
-                    (msg.flags & FLAG_FLAP_SET) != 0);
+                    (msg.flags & FLAG_FLAP_SET) != 0, player);
         });
         ctx.get().setPacketHandled(true);
     }

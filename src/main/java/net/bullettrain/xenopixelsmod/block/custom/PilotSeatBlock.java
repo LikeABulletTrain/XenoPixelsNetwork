@@ -17,8 +17,6 @@ import net.minecraft.world.level.block.entity.BlockEntityTicker;
 import net.minecraft.world.level.block.entity.BlockEntityType;
 import net.bullettrain.xenopixelsmod.block.entity.ModBlockEntities;
 import net.bullettrain.xenopixelsmod.block.entity.PilotSeatBlockEntity;
-import dev.ryanhcode.sable.mixinterface.entity.entities_stick_sublevels.EntityStickExtension;
-import dev.ryanhcode.sable.mixinterface.entity.entity_sublevel_collision.EntityMovementExtension;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.StateDefinition;
@@ -31,7 +29,6 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jetbrains.annotations.Nullable;
-import org.joml.Vector3d;
 
 import java.util.List;
 
@@ -126,10 +123,8 @@ public class PilotSeatBlock extends BaseEntityBlock {
                         level instanceof net.minecraft.server.level.ServerLevel server ? server : null, pos);
         if (trackedBody != null && (trackedBody.isRemoved() || trackedBody.getLevel() != level)) return false;
         BlockPos localSeatBlock = null;
-        Vec3 seatPlotPosition = null;
-        Vec3 seatWorldPosition = new Vec3(pos.getX() + 0.5, pos.getY() + 0.35, pos.getZ() + 0.5);
+        Vec3 seatPosition = Vec3.atBottomCenterOf(pos).add(0, 0.35, 0);
         if (trackedBody != null) {
-            if (trackedBody.getLevel() != level) return false;
             BlockPos storageCenter = trackedBody.getPlot().getCenterBlock();
             localSeatBlock = pos.subtract(storageCenter);
             BlockState embeddedState = trackedBody.getPlot().getEmbeddedLevelAccessor().getBlockState(localSeatBlock);
@@ -139,20 +134,9 @@ public class PilotSeatBlock extends BaseEntityBlock {
                         pos, localSeatBlock, embeddedState);
                 return false;
             }
-            // Pose3d's rotationPoint is the plot's stored center in parent-level block
-            // coordinates. Feed the stored block coordinate through the pose; a plot-relative
-            // coordinate loses that pivot offset and places the retained seat far from the hull.
-            seatPlotPosition = new Vec3(pos.getX() + 0.5, pos.getY() + 0.35, pos.getZ() + 0.5);
-            Vector3d world = trackedBody.logicalPose().transformPosition(
-                    new Vector3d(seatPlotPosition.x, seatPlotPosition.y, seatPlotPosition.z), new Vector3d());
-            seatWorldPosition = new Vec3(world.x, world.y, world.z);
-            net.bullettrain.xenopixelsmod.XenoPixelsMod.LOGGER.info(
-                    "P15 seat frame before spawn: storageBlock={}, embeddedBlock={}, storageCenter={}, plotSeat={}, pose={}, transformedWorld={}, riderWorld={}",
-                    pos, localSeatBlock, storageCenter, seatPlotPosition, trackedBody.logicalPose(),
-                    seatWorldPosition, player.position());
         }
 
-        XenoPilotSeatEntity seat = seatAt(level, pos, seatWorldPosition);
+        XenoPilotSeatEntity seat = seatAt(level, pos, seatPosition);
         boolean created = false;
         if (seat == null) {
             seat = seatType().create(level);
@@ -161,18 +145,9 @@ public class PilotSeatBlock extends BaseEntityBlock {
                         "Pilot-seat mount failed: registered seat entity could not be created at {}", pos);
                 return false;
             }
-            seat.setPos(seatWorldPosition.x, seatWorldPosition.y, seatWorldPosition.z);
+            seat.setPos(seatPosition.x, seatPosition.y, seatPosition.z);
             seat.setYRot(state.getValue(FACING).toYRot());
             seat.bind(pos, localSeatBlock, XenoPilotSeatEntity.findController(level, pos));
-            if (trackedBody != null) {
-                ((EntityMovementExtension) seat).sable$setTrackingSubLevel(trackedBody);
-                ((EntityStickExtension) seat).sable$setPlotPosition(seatPlotPosition);
-                seat.setPos(seatWorldPosition.x, seatWorldPosition.y, seatWorldPosition.z);
-            }
-            net.bullettrain.xenopixelsmod.XenoPixelsMod.LOGGER.info(
-                    "P15 seat frame after Sable bind: seatPos={}, riderPos={}, seatPlot={}, trackedSameBody={}",
-                    seat.position(), player.position(), seatPlotPosition,
-                    trackedBody == null || ((EntityMovementExtension) seat).sable$getTrackingSubLevel() == trackedBody);
             if (!level.addFreshEntity(seat)) {
                 net.bullettrain.xenopixelsmod.XenoPixelsMod.LOGGER.warn(
                         "Pilot-seat mount failed: Level.addFreshEntity rejected seat at block={}, playerPos={}, playerLevelMatches={}",

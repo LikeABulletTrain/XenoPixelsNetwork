@@ -10,12 +10,12 @@ import net.minecraft.world.phys.Vec3;
 /**
  * Chase: fly after a target this fighter has just launched on purpose.
  *
- * <p>The window is opened only by an explicit launch (the fourth charged kick's arc). Ordinary
- * hits never open it, and arriving does not hit anyone: what follows is the player's choice.
+ * <p>Charged launch arcs open a follow-up window. The player chooses the next attack on arrival.
  */
 public final class V3Chase {
     static final int WINDOW_TICKS = 40;
     static final double SPEED = 3.5;
+    private static final int TAP_BUFFER_TICKS = 6;
 
     private V3Chase() {}
 
@@ -31,6 +31,17 @@ public final class V3Chase {
     static boolean atWill(V3State state, double distanceSquared, double range, long now, long readyTick) {
         return state == V3State.IDLE && now >= readyTick && V3TargetingRules.inRange(distanceSquared, range)
                 && distanceSquared > V3Dash.ARRIVE * V3Dash.ARRIVE;
+    }
+
+    static boolean bufferTap(V3Fighter fighter, UUID target, int now) {
+        if (!fighter.launchedTargetChase || fighter.state != V3State.TRAVEL || target == null
+                || !target.equals(fighter.travelTarget)) return false;
+        fighter.queuedChaseTapUntil = (long) now + TAP_BUFFER_TICKS;
+        return true;
+    }
+
+    static UUID bufferedTarget(V3Fighter fighter, int now) {
+        return fighter.launchedTargetChase && fighter.queuedChaseTapUntil >= now ? fighter.travelTarget : null;
     }
 
     /** Called by the move that launched {@code target}. */
@@ -59,6 +70,7 @@ public final class V3Chase {
             return false;
         }
         fighter.state = V3State.TRAVEL;
+        fighter.launchedTargetChase = homing;
         // A chase has no cross of its own.
         fighter.dashCrossed = true;
         fighter.dashTarget = null;

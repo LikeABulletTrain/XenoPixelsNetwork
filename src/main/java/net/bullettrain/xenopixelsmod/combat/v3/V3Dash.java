@@ -2,6 +2,7 @@ package net.bullettrain.xenopixelsmod.combat.v3;
 
 import java.util.UUID;
 import net.bullettrain.xenopixelsmod.combat.Bt3Landing;
+import net.bullettrain.xenopixelsmod.command.XenoPermissions;
 import net.bullettrain.xenopixelsmod.combat.v2.V2ChargedArc;
 import net.bullettrain.xenopixelsmod.combat.fx.CombatFx;
 import net.bullettrain.xenopixelsmod.combat.fx.CombatFxKind;
@@ -179,6 +180,7 @@ public final class V3Dash {
         V3Fighter fighter = V3FighterStore.peek(player);
         if (fighter == null) return;
         UUID session = fighter.session();
+        UUID queuedTarget = V3Chase.bufferedTarget(fighter, now);
         end(player, fighter);
         fighter.state = V3State.IDLE;
         LivingEntity target = V3Targeting.resolve(player);
@@ -193,6 +195,10 @@ public final class V3Dash {
             if (V3FighterStore.peek(player) == fighter && session.equals(fighter.session())
                     && fighter.state == V3State.IDLE && fighter.motion.owner() == null
                     && V3Targeting.resolve(player) == target) openFollowWindow(fighter, target);
+        } else if (target != null && target.getUUID().equals(queuedTarget)
+                && V3FighterStore.peek(player) == fighter && session.equals(fighter.session())
+                && XenoPermissions.hasPermission(player, XenoPermissions.COMBAT_V2_USE)) {
+            V3Melee.tap(player, target, now);
         }
         V3CombatServer.syncState(player);
     }

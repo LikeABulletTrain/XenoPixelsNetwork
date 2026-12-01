@@ -25,6 +25,8 @@ public final class V3Fighter {
     int chargeStartSequence = -1;
     final V3Motion.Lease motion = new V3Motion.Lease();
     UUID travelTarget;
+    boolean launchedTargetChase;
+    long queuedChaseTapUntil = -1;
     net.minecraft.world.phys.Vec3 travelOffset = net.minecraft.world.phys.Vec3.ZERO;
     double travelSpeed;
     double travelArrive = 2.4;
@@ -74,6 +76,8 @@ public final class V3Fighter {
         chargeStartSequence = -1;
         chargeKick = false;
         travelTarget = null;
+        launchedTargetChase = false;
+        queuedChaseTapUntil = -1;
         travelWait = travelBlocked = 0;
         dashTarget = null;
         dashCrossed = false;

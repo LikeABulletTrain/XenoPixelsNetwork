@@ -1,6 +1,8 @@
 package net.bullettrain.xenopixelsmod.space.pod.transfer;
 
+import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.companion.SableCompanion;
+import net.bullettrain.xenopixelsmod.aero.seat.XenoPilotSeatEntity;
 import dev.ryanhcode.sable.mixinterface.entity.entities_stick_sublevels.EntityStickExtension;
 import dev.ryanhcode.sable.mixinterface.entity.entity_sublevel_collision.EntityMovementExtension;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
@@ -35,7 +37,12 @@ public final class PodRiderBinding {
 
     /** The body this player is currently glued to, or null when they are standing in plain level space. */
     public static ServerSubLevel trackedBody(Player player) {
-        return SableCompanion.INSTANCE.getTrackingSubLevel(player) instanceof ServerSubLevel body ? body : null;
+        if (player.getVehicle() instanceof XenoPilotSeatEntity seat
+                && Sable.HELPER.getContaining(seat) instanceof ServerSubLevel body
+                && !body.isRemoved() && body.getLevel() == player.level()) return body;
+        if (SableCompanion.INSTANCE.getTrackingSubLevel(player) instanceof ServerSubLevel body
+                && !body.isRemoved() && body.getLevel() == player.level()) return body;
+        return null;
     }
 
     /**

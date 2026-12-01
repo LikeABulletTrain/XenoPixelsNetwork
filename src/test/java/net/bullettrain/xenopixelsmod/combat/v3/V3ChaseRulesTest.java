@@ -66,6 +66,20 @@ class V3ChaseRulesTest {
         assertFalse(V3Chase.atWill(V3State.IDLE, 20.0 * 20.0, 24, 99, 100), "still cooling down");
     }
 
+    @Test void lightTapBuffersOnlyForTheActiveLaunchChase() {
+        V3Fighter fighter = new V3Fighter(UUID.randomUUID());
+        fighter.state = V3State.TRAVEL;
+        fighter.travelTarget = LAUNCHED;
+        assertFalse(V3Chase.bufferTap(fighter, LAUNCHED, 100));
+        fighter.launchedTargetChase = true;
+        assertFalse(V3Chase.bufferTap(fighter, UUID.randomUUID(), 100));
+        assertTrue(V3Chase.bufferTap(fighter, LAUNCHED, 100));
+        assertEquals(LAUNCHED, V3Chase.bufferedTarget(fighter, 106));
+        assertNull(V3Chase.bufferedTarget(fighter, 107));
+        fighter.rotateSession();
+        assertNull(V3Chase.bufferedTarget(fighter, 101));
+    }
+
     @Test void firedKiIsRemovedAfterItsLifetime() {
         long released = 1000;
         assertFalse(net.bullettrain.xenopixelsmod.combat.v3.technique.V3TechniqueRuntime.kiExpired(released, released));

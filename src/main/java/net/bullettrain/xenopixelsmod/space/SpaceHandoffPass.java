@@ -1,5 +1,6 @@
 package net.bullettrain.xenopixelsmod.space;
 
+import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.api.physics.handle.RigidBodyHandle;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import dev.ryanhcode.sable.mixinterface.player_freezing.PlayerFreezeExtension;
@@ -7,6 +8,8 @@ import dev.ryanhcode.sable.network.packets.tcp.ClientboundFreezePlayerPacket;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import dev.ryanhcode.sable.sublevel.system.SubLevelPhysicsSystem;
 import net.bullettrain.xenopixelsmod.XenoPixelsMod;
+import net.bullettrain.xenopixelsmod.aero.seat.XenoPilotSeatEntity;
+import net.bullettrain.xenopixelsmod.block.custom.PilotSeatBlock;
 import net.bullettrain.xenopixelsmod.config.XenoSpaceConfig;
 import net.bullettrain.xenopixelsmod.api.network.AddonNetwork;
 import net.bullettrain.xenopixelsmod.space.chart.CelestialBody;
@@ -14,6 +17,7 @@ import net.bullettrain.xenopixelsmod.space.chart.ChartRegistry;
 import net.bullettrain.xenopixelsmod.space.pod.transfer.PodHandoffFrame;
 import net.bullettrain.xenopixelsmod.space.pod.transfer.PodRiderBinding;
 import net.bullettrain.xenopixelsmod.space.pod.transfer.PodTransferTransaction;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
@@ -121,7 +125,7 @@ public final class SpaceHandoffPass implements SpaceTickScheduler.Pass {
      * lifted, so only client-driven tracking can count afterwards.
      */
     private record PodArrival(UUID riderId, UUID podId, UUID bodyId, ResourceKey<Level> level, long startedAt,
-                              int stableTicks, boolean seedCleared) {}
+                              int stableTicks, boolean seedCleared, BlockPos cockpitSeat) {}
     private static final Map<UUID, PodArrival> POD_ARRIVALS = new ConcurrentHashMap<>();
     private static final Map<UUID, AnchorLease> ANCHOR_TICKETS = new ConcurrentHashMap<>();
     private static ResourceLocation reportedMissingHost;
@@ -446,6 +450,7 @@ public final class SpaceHandoffPass implements SpaceTickScheduler.Pass {
         // transitionVelocity evaluated the chart for this tick when carrying; read the same orbital frame.
         Vector3dc sourceOrbit = carried ? vector(orbitalVelocity(chart, sourceSlot)) : null;
         Vector3dc targetOrbit = carried ? vector(orbitalVelocity(chart, targetSlot)) : null;
+        BlockPos cockpitSeat = cockpitSeat(player, pod);
         PodLeg leg = podLeg(player, pod, player.serverLevel(), destination.level(), destination.position(),
                 sourceOrbit, targetOrbit, position -> {
                     AddonNetwork.sendToPlayer(player, transitionNotice(player.server, body, !outbound));
@@ -478,7 +483,7 @@ public final class SpaceHandoffPass implements SpaceTickScheduler.Pass {
             if (podId != null) {
                 PodArrival previous = POD_ARRIVALS.put(copy.getUniqueId(), new PodArrival(arrived.getUUID(), podId,
                         copy.getUniqueId(), destination.level().dimension(), arrived.server.overworld().getGameTime(),
-                        0, false));
+                        0, false, cockpitSeat));
                 if (previous != null) XenoPixelsMod.LOGGER.warn("Pod {} body {} was handed off again before its arrival "
                         + "was confirmed; the new watch replaces the old one", podId, copy.getUniqueId());
             }
@@ -577,9 +582,10 @@ public final class SpaceHandoffPass implements SpaceTickScheduler.Pass {
             int streak = PodArrivalPolicy.nextStreak(arrival.stableTicks(), tracking, frozen, arrival.seedCleared());
             switch (PodArrivalPolicy.decide(rider != null, pod != null, streak, clock - arrival.startedAt())) {
                 case WAIT -> POD_ARRIVALS.replace(bodyKey, arrival, new PodArrival(riderId, arrival.podId(),
-                        arrival.bodyId(), arrival.level(), arrival.startedAt(), streak, seedCleared));
+                        arrival.bodyId(), arrival.level(), arrival.startedAt(), streak, seedCleared, arrival.cockpitSeat()));
                 case CONFIRMED -> {
                     POD_ARRIVALS.remove(bodyKey, arrival);
+                    restoreCockpit(rider, pod, arrival.cockpitSeat());
                     PodTransferTransaction.releaseTicket(pod, arrival.podId());
                     XenoPixelsMod.LOGGER.info("Pod handoff confirmed: {} rides pod {} in {}; transfer ticket released",
                             rider.getScoreboardName(), arrival.podId(), arrival.level().location());
@@ -638,6 +644,7 @@ public final class SpaceHandoffPass implements SpaceTickScheduler.Pass {
         UUID podId = PodTransferTransaction.podId(pod);
         if (podId == null) return new PodLeg(false, false, rider, null, "the tracked body is not a pod");
         PodRiderBinding.Captured captured = PodRiderBinding.capture(rider, pod);
+        BlockPos cockpitSeat = cockpitSeat(rider, pod);
         Vector3d departurePosition = new Vector3d(pod.logicalPose().position());
         Vector3d target = PodHandoffFrame.bodyPositionFor(pod.logicalPose(), captured.plotLocalPosition(),
                 vector(riderDestination), new Vector3d());
@@ -651,7 +658,8 @@ public final class SpaceHandoffPass implements SpaceTickScheduler.Pass {
         if (arrivalVelocity == null)
             return new PodLeg(false, true, rider, null, "the pod's destination velocity is not finite");
 
-        // The source body is about to be removed; never leave the rider tracking it.
+        // Leave the source mount behind while the destination plot and client initialize.
+        if (cockpitSeat != null) rider.stopRiding();
         PodRiderBinding.clear(rider);
         PodTransferTransaction.Result forward = PodTransferTransaction.transfer(sourceLevel, destinationLevel, pod,
                 null, target, arrivalVelocity);
@@ -659,6 +667,7 @@ public final class SpaceHandoffPass implements SpaceTickScheduler.Pass {
             ServerSubLevel survivor = forward.destination();
             boolean rebound = survivor != null && !survivor.isRemoved()
                     && PodRiderBinding.restore(rider, survivor, seatOn(survivor, captured, captured.worldPosition()));
+            if (rebound) restoreCockpit(rider, survivor, cockpitSeat);
             return new PodLeg(false, rebound, rider, forward, "the pod transfer was " + forward.status()
                     + " at " + forward.phase() + ": " + forward.reason());
         }
@@ -680,6 +689,7 @@ public final class SpaceHandoffPass implements SpaceTickScheduler.Pass {
             ServerSubLevel home = back.destination();
             boolean rebound = home != null && !home.isRemoved()
                     && PodRiderBinding.restore(rider, home, seatOn(home, captured, captured.worldPosition()));
+            if (rebound) restoreCockpit(rider, home, cockpitSeat);
             String problem = "the rider did not reach the destination"
                     + (moveFailure == null ? "" : " (" + moveFailure + ")") + "; the pod "
                     + (returned ? "was returned to its departure position"
@@ -706,8 +716,30 @@ public final class SpaceHandoffPass implements SpaceTickScheduler.Pass {
                     bound ? null : "the rider tracking did not bind to the pod", false, true);
         }
         // Not a networked player (GameTest stand-in): there is no client to wait for.
+        if (bound) restoreCockpit(arrived, copy, cockpitSeat);
         PodTransferTransaction.releaseTicket(copy, podId);
         return new PodLeg(true, bound, arrived, forward, bound ? null : "the rider tracking did not bind to the pod");
+    }
+
+    private static BlockPos cockpitSeat(Player rider, ServerSubLevel pod) {
+        if (!(rider.getVehicle() instanceof XenoPilotSeatEntity seat)
+                || Sable.HELPER.getContaining(seat) != pod) return null;
+        return seat.blockPosition().subtract(pod.getPlot().getCenterBlock());
+    }
+
+    private static void restoreCockpit(Player rider, ServerSubLevel pod, BlockPos localSeat) {
+        if (localSeat == null || !rider.isAlive() || rider.isPassenger()) return;
+        try {
+            var plot = pod.getPlot();
+            var state = plot.getEmbeddedLevelAccessor().getBlockState(localSeat);
+            if (state.getBlock() instanceof PilotSeatBlock seat
+                    && seat.mountPlayerAt(pod.getLevel(), plot.getCenterBlock().offset(localSeat), state, rider, pod)) {
+                return;
+            }
+        } catch (RuntimeException failure) {
+            XenoPixelsMod.LOGGER.warn("Could not restore pod cockpit for {}", rider.getUUID(), failure);
+        }
+        rider.displayClientMessage(Component.literal("The cockpit seat could not be restored. You are aboard the pod."), true);
     }
 
     /**

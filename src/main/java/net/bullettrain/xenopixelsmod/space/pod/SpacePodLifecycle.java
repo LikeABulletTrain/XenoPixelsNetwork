@@ -5,7 +5,10 @@ import net.bullettrain.xenopixelsmod.config.XenoSpaceConfig;
 import net.bullettrain.xenopixelsmod.space.physics.SpaceBuildWorkBudget;
 import net.bullettrain.xenopixelsmod.space.pod.transfer.PodRiderBinding;
 import net.bullettrain.xenopixelsmod.space.pod.transfer.PodTransferTransaction;
+import net.bullettrain.xenopixelsmod.block.ModBlocks;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -29,6 +32,7 @@ public final class SpacePodLifecycle {
     private record Pending(UUID podId, UUID playerId, ServerPlayer player, ServerLevel level, Vector3d start,
                            ClassicEggPodHull.BuildJob job) {}
 
+    private static final BlockPos COCKPIT_SEAT = new BlockPos(0, -1, 0);
     private static final SpaceBuildWorkBudget.Owner OWNER = SpaceBuildWorkBudget.Owner.SPACE_POD;
     private static final Map<MinecraftServer, Map<UUID, Pending>> PENDING = new WeakHashMap<>();
     private static final Map<MinecraftServer, Long> LAST_TICK = new WeakHashMap<>();
@@ -103,7 +107,7 @@ public final class SpacePodLifecycle {
         if (!iterator.hasNext()) return;
         Pending pending = iterator.next().getValue();
         ServerPlayer player = pending.player();
-        if (player.isRemoved() || player.serverLevel() != pending.level()
+        if (player.isRemoved() || player.isPassenger() || player.serverLevel() != pending.level()
                 || player.position().distanceToSqr(pending.start().x, pending.start().y, pending.start().z)
                 > Math.pow(ClassicEggPodHull.EXTENT + 2.0, 2.0)) {
             pending.job().cancel();
@@ -132,8 +136,19 @@ public final class SpacePodLifecycle {
 
             var body = pending.job().body();
             if (body == null || body.isRemoved()) throw new IllegalStateException("the built pod body was removed");
-            if (!PodRiderBinding.restore(player, body, PodRiderBinding.capture(player, body)))
-                throw new IllegalStateException("Sable did not bind the launching player to the new pod");
+            var plot = body.getPlot();
+            var embedded = plot.getEmbeddedLevelAccessor();
+            var seat = ModBlocks.PILOT_SEAT.get();
+            var seatState = seat.defaultBlockState();
+            // Block entities are installed through the regular plot path after the fast hull fill.
+            if (!embedded.getBlockState(COCKPIT_SEAT).isAir()
+                    || !embedded.setBlock(COCKPIT_SEAT, seatState, Block.UPDATE_ALL, 512)) {
+                throw new IllegalStateException("could not install the pod's pilot seat");
+            }
+            if (!seat.mountPlayerAt(pending.level(), plot.getCenterBlock().offset(COCKPIT_SEAT),
+                    seatState, player, body)) {
+                throw new IllegalStateException("could not mount the pod's pilot seat");
+            }
             pending.job().releaseHandoffTicket();
             player.displayClientMessage(Component.literal("Classic Egg pod ready — you are aboard"), true);
             XenoPixelsMod.LOGGER.info("Classic Egg pod launched: player={} pod={} dimension={} centre={} voxels={}",

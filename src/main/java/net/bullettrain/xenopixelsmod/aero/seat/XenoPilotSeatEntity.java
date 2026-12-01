@@ -1,6 +1,6 @@
 package net.bullettrain.xenopixelsmod.aero.seat;
 
-import dev.ryanhcode.sable.mixinterface.entity.entity_sublevel_collision.EntityMovementExtension;
+import dev.ryanhcode.sable.Sable;
 import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import net.bullettrain.xenopixelsmod.aero.AeroAction;
 import net.bullettrain.xenopixelsmod.aero.AeroActionDispatcher;
@@ -23,6 +23,7 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityDimensions;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -30,7 +31,6 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
-import com.simibubi.create.content.contraptions.actors.seat.SeatEntity;
 
 /**
  * The thing a pilot actually sits on.
@@ -62,7 +62,7 @@ import com.simibubi.create.content.contraptions.actors.seat.SeatEntity;
  * {@link AeroSeatInput#STALE_TICKS}) or its rider leaves, so a pilot who disconnects mid-throttle
  * does not leave a ship climbing forever.
  */
-public class XenoPilotSeatEntity extends SeatEntity {
+public class XenoPilotSeatEntity extends Entity {
 
     /** Ticks with no rider before the seat cleans itself up. */
     private static final int EMPTY_GRACE_TICKS = 20;
@@ -165,10 +165,7 @@ public class XenoPilotSeatEntity extends SeatEntity {
 
     @Override
     public void tick() {
-        // Create's SeatEntity.tick discards a seat whose supporting block is not Create:SeatBlock.
-        // Our block owns controller lookup and pod lifecycle, so keep its seat behaviour while
-        // retaining Create's base entity positioning, passenger and dismount implementation.
-        baseTick();
+        super.tick();
         if (level().isClientSide) return;
 
         // The seat exists only for its block. If that is gone, so is the seat.
@@ -199,7 +196,7 @@ public class XenoPilotSeatEntity extends SeatEntity {
 
     /** Resolve the supporting block in the same coordinate space that owns it. */
     private boolean seatBlockStillExists() {
-        if (((EntityMovementExtension) this).sable$getTrackingSubLevel() instanceof ServerSubLevel body) {
+        if (Sable.HELPER.getContaining(this) instanceof ServerSubLevel body) {
             if (body.isRemoved()) return false;
             // Retained seats are stored at a large parent-level plot coordinate, while the block
             // itself lives in the embedded plot. Looking it up in level() sees unrelated world
@@ -234,10 +231,10 @@ public class XenoPilotSeatEntity extends SeatEntity {
 
     /** Accepts a packet-delivered control frame; no periodic input or camera polling is performed. */
     public boolean acceptInputFrame(double throttle, double yawDeg, double pitchDeg, double rollDeg,
-                                    double pitchStick, double rollStick, double yawStick, double liftStick,
+                                    double pitchStick, double rollStick, double yawStick,
                                     boolean mouseAim, double flap, boolean airBrake, boolean autoLevel,
                                     boolean flapCommanded, ServerPlayer actor) {
-        if (!input.accept(throttle, yawDeg, pitchDeg, rollDeg, pitchStick, rollStick, yawStick, liftStick,
+        if (!input.accept(throttle, yawDeg, pitchDeg, rollDeg, pitchStick, rollStick, yawStick,
                 mouseAim, flap, airBrake, autoLevel, flapCommanded)) return false;
         AeroControlHost host = resolveHost();
         if (host != null) {
@@ -315,7 +312,7 @@ public class XenoPilotSeatEntity extends SeatEntity {
         String engineText = engines == 0
                 ? "\u00a7cno engines paired — link one with the ship target tool"
                 : "\u00a7f" + engines + " engine" + (engines == 1 ? "" : "s");
-        ServerSubLevel riddenBody = ((EntityMovementExtension) this).sable$getTrackingSubLevel()
+        ServerSubLevel riddenBody = Sable.HELPER.getContaining(this)
                 instanceof ServerSubLevel trackedBody && trackedBody.getLevel() == level() ? trackedBody : null;
         if (net.bullettrain.xenopixelsmod.space.pod.transfer.PodTransferTransaction.podId(riddenBody) != null) {
             pilot.displayClientMessage(Component.literal("\u00a7bPod flight: throttle fires the bottom rocket thruster; "
@@ -434,6 +431,11 @@ public class XenoPilotSeatEntity extends SeatEntity {
     @Override
     protected boolean canAddPassenger(Entity passenger) {
         return getPassengers().isEmpty() && passenger instanceof Player;
+    }
+
+    @Override
+    protected Vec3 getPassengerAttachmentPoint(Entity passenger, EntityDimensions dimensions, float scale) {
+        return Vec3.ZERO;
     }
 
     @Override

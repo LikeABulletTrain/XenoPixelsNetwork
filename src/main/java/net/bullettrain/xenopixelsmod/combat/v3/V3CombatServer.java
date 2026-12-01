@@ -77,7 +77,10 @@ public final class V3CombatServer {
             return;
         }
         if (input == V3Input.LIGHT_TAP) {
-            V3Melee.tap(player, V3Targeting.resolve(player), tick);
+            var approved = V3Targeting.resolve(player);
+            if (!V3Chase.bufferTap(fighter, approved == null ? null : approved.getUUID(), tick)) {
+                V3Melee.tap(player, approved, tick);
+            }
         } else if (input == V3Input.LOCK_ACQUIRE) {
             if (V3Targeting.acquire(player, target, player.getServer().getTickCount())) return;
         } else if (input == V3Input.LOCK_CYCLE) {
