@@ -1,5 +1,7 @@
 package net.bullettrain.xenopixelsmod.aero.seat;
 
+import dev.ryanhcode.sable.mixinterface.entity.entity_sublevel_collision.EntityMovementExtension;
+import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import net.bullettrain.xenopixelsmod.aero.AeroAction;
 import net.bullettrain.xenopixelsmod.aero.AeroActionDispatcher;
 import net.bullettrain.xenopixelsmod.aero.AeroBus;
@@ -21,7 +23,6 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntityDimensions;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
@@ -29,6 +30,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
+import com.simibubi.create.content.contraptions.actors.seat.SeatEntity;
 
 /**
  * The thing a pilot actually sits on.
@@ -60,20 +62,20 @@ import org.jetbrains.annotations.Nullable;
  * {@link AeroSeatInput#STALE_TICKS}) or its rider leaves, so a pilot who disconnects mid-throttle
  * does not leave a ship climbing forever.
  */
-public class XenoPilotSeatEntity extends Entity {
+public class XenoPilotSeatEntity extends SeatEntity {
 
-    /** How often the pilot is sent the authoritative controller snapshot for their HUD. */
-    private static final int STATE_PUSH_INTERVAL = 4;
     /** Ticks with no rider before the seat cleans itself up. */
     private static final int EMPTY_GRACE_TICKS = 20;
     /** How far from the seat block a flight controller may be and still be flyable from it. */
 
     private @Nullable BlockPos seatBlock;
+    /** Seat block coordinate inside the Sable plot; {@code seatBlock} is its parent storage coordinate. */
+    private @Nullable BlockPos embeddedSeatBlock;
     private @Nullable BlockPos controllerPos;
 
     private final AeroSeatInput input = new AeroSeatInput();
     private int emptyTicks;
-    private int statePushTicks;
+    private @Nullable AeroStateSnapshot lastPushedState;
     /** Set while the seat is holding the controller at idle, so it stops re-sending it. */
     private boolean idleCommanded;
     /**
@@ -91,12 +93,24 @@ public class XenoPilotSeatEntity extends Entity {
     }
 
     public void bind(BlockPos seatBlock, @Nullable BlockPos controllerPos) {
+        bind(seatBlock, null, controllerPos);
+    }
+
+    /** Bind both coordinate spaces for a seat embedded in a Sable plot. */
+    public void bind(BlockPos seatBlock, @Nullable BlockPos embeddedSeatBlock,
+                     @Nullable BlockPos controllerPos) {
         this.seatBlock = seatBlock == null ? null : seatBlock.immutable();
+        this.embeddedSeatBlock = embeddedSeatBlock == null ? null : embeddedSeatBlock.immutable();
         this.controllerPos = controllerPos == null ? null : controllerPos.immutable();
     }
 
     public @Nullable BlockPos controllerPos() {
         return controllerPos;
+    }
+
+    /** Returns whether this retained mount belongs to the block's parent-level storage position. */
+    public boolean belongsToSeatBlock(BlockPos pos) {
+        return seatBlock != null && seatBlock.equals(pos);
     }
 
     public AeroSeatInput input() {
@@ -151,11 +165,14 @@ public class XenoPilotSeatEntity extends Entity {
 
     @Override
     public void tick() {
-        super.tick();
+        // Create's SeatEntity.tick discards a seat whose supporting block is not Create:SeatBlock.
+        // Our block owns controller lookup and pod lifecycle, so keep its seat behaviour while
+        // retaining Create's base entity positioning, passenger and dismount implementation.
+        baseTick();
         if (level().isClientSide) return;
 
         // The seat exists only for its block. If that is gone, so is the seat.
-        if (seatBlock != null && !(level().getBlockState(seatBlock).getBlock() instanceof PilotSeatBlock)) {
+        if (seatBlock != null && !seatBlockStillExists()) {
             ejectPassengers();
             discard();
             return;
@@ -177,29 +194,28 @@ public class XenoPilotSeatEntity extends Entity {
 
         if (input.isStale()) {
             commandIdle(host);
-        } else {
-            applyInput(host, pilot instanceof ServerPlayer serverPilot ? serverPilot : null);
         }
+    }
 
-        if (pilot instanceof ServerPlayer serverPilot && ++statePushTicks >= STATE_PUSH_INTERVAL) {
-            statePushTicks = 0;
-            // Addressed by the host's own position, not the link: a standalone seat has no
-            // controller position to name, and the HUD only needs to know whose state this is.
-            ModNetwork.sendToPlayer(serverPilot,
-                    new AeroStatePacket(AeroStateSnapshot.of(host.hostPos(), host.aeroBus())));
-            if (net.bullettrain.xenopixelsmod.aero.GuidanceVersion.active().isV2()) {
-                net.bullettrain.xenopixelsmod.network.GuidanceV2Network.sendSnapshotTo(
-                        serverPilot, net.bullettrain.xenopixelsmod.aero.v2.GuidanceV2Bus.of(host));
-            }
+    /** Resolve the supporting block in the same coordinate space that owns it. */
+    private boolean seatBlockStillExists() {
+        if (((EntityMovementExtension) this).sable$getTrackingSubLevel() instanceof ServerSubLevel body) {
+            if (body.isRemoved()) return false;
+            // Retained seats are stored at a large parent-level plot coordinate, while the block
+            // itself lives in the embedded plot. Looking it up in level() sees unrelated world
+            // terrain and ejects the rider as soon as the first server tick runs.
+            return embeddedSeatBlock == null
+                    || body.getPlot().getEmbeddedLevelAccessor().getBlockState(embeddedSeatBlock)
+                    .getBlock() instanceof PilotSeatBlock;
         }
+        return level().getBlockState(seatBlock).getBlock() instanceof PilotSeatBlock;
     }
 
     /**
      * Hand the pilot's control frame to the dispatcher, one action per axis group.
      *
-     * <p>{@code dispatchQuiet} is used because this runs every tick a pilot is flying; the seat
-     * pushes the authoritative snapshot back on its own slower cadence instead of making each
-     * axis trigger a block update.
+     * <p>This runs only when a validated input frame arrives. The seat does not poll or resend
+     * controls on an entity tick; unchanged authoritative state is not sent back to the pilot.
      */
     private void applyInput(AeroControlHost host, @Nullable ServerPlayer actor) {
         idleCommanded = false;
@@ -213,6 +229,32 @@ public class XenoPilotSeatEntity extends Entity {
         // auto-flap, so a per-tick push would make auto-flap impossible to keep on.
         if (input.flapCommanded()) {
             AeroActionDispatcher.dispatchQuiet(host, new AeroAction.SetFlap(input.flap()), actor);
+        }
+    }
+
+    /** Accepts a packet-delivered control frame; no periodic input or camera polling is performed. */
+    public boolean acceptInputFrame(double throttle, double yawDeg, double pitchDeg, double rollDeg,
+                                    double pitchStick, double rollStick, double yawStick, double liftStick,
+                                    boolean mouseAim, double flap, boolean airBrake, boolean autoLevel,
+                                    boolean flapCommanded, ServerPlayer actor) {
+        if (!input.accept(throttle, yawDeg, pitchDeg, rollDeg, pitchStick, rollStick, yawStick, liftStick,
+                mouseAim, flap, airBrake, autoLevel, flapCommanded)) return false;
+        AeroControlHost host = resolveHost();
+        if (host != null) {
+            applyInput(host, actor);
+            pushStateIfChanged(actor, host, false);
+        }
+        return true;
+    }
+
+    private void pushStateIfChanged(ServerPlayer pilot, AeroControlHost host, boolean force) {
+        AeroStateSnapshot snapshot = AeroStateSnapshot.of(host.hostPos(), host.aeroBus());
+        if (!force && snapshot.equals(lastPushedState)) return;
+        lastPushedState = snapshot;
+        ModNetwork.sendToPlayer(pilot, new AeroStatePacket(snapshot));
+        if (net.bullettrain.xenopixelsmod.aero.GuidanceVersion.active().isV2()) {
+            net.bullettrain.xenopixelsmod.network.GuidanceV2Network.sendSnapshotTo(
+                    pilot, net.bullettrain.xenopixelsmod.aero.v2.GuidanceV2Bus.of(host));
         }
     }
 
@@ -242,7 +284,6 @@ public class XenoPilotSeatEntity extends Entity {
         }
         level().playSound(null, getX(), getY(), getZ(), SoundEvents.ARMOR_EQUIP_IRON.value(),
                 SoundSource.BLOCKS, 0.55f, 1.35f);
-        if (passenger instanceof ServerPlayer pilot) reportMountState(pilot);
     }
 
     /**
@@ -274,6 +315,14 @@ public class XenoPilotSeatEntity extends Entity {
         String engineText = engines == 0
                 ? "\u00a7cno engines paired — link one with the ship target tool"
                 : "\u00a7f" + engines + " engine" + (engines == 1 ? "" : "s");
+        ServerSubLevel riddenBody = ((EntityMovementExtension) this).sable$getTrackingSubLevel()
+                instanceof ServerSubLevel trackedBody && trackedBody.getLevel() == level() ? trackedBody : null;
+        if (net.bullettrain.xenopixelsmod.space.pod.transfer.PodTransferTransaction.podId(riddenBody) != null) {
+            pilot.displayClientMessage(Component.literal("\u00a7bPod flight: throttle fires the bottom rocket thruster; "
+                    + "yaw/pitch/roll and flaps use aircraft controls; sneak to exit \u00a77| "
+                    + engineText + " \u00a77| charged warp key is configurable in Controls"), true);
+            return;
+        }
         pilot.displayClientMessage(Component.literal(
                 "\u00a7bFlying \u00a7f" + where + " \u00a77| " + engineText
                         + " \u00a77| sneak to exit"), true);
@@ -372,15 +421,19 @@ public class XenoPilotSeatEntity extends Entity {
         return getFirstPassenger() instanceof LivingEntity living ? living : null;
     }
 
+    /**
+     * The seat never moves itself: the server and Sable own its pose as the hull flies. Vanilla treats a vehicle
+     * whose controlling passenger is the local player as client-owned and drops the server's position updates for
+     * it, which left the pilot's client frozen where they sat down while the pod flew on. Keep it server-owned.
+     */
     @Override
-    protected boolean canAddPassenger(Entity passenger) {
-        return getPassengers().isEmpty() && passenger instanceof Player;
+    public boolean isControlledByLocalInstance() {
+        return false;
     }
 
     @Override
-    protected Vec3 getPassengerAttachmentPoint(Entity passenger, EntityDimensions dimensions, float scale) {
-        // Sit exactly where the seat is: the block model, not an offset, decides how it looks.
-        return Vec3.ZERO;
+    protected boolean canAddPassenger(Entity passenger) {
+        return getPassengers().isEmpty() && passenger instanceof Player;
     }
 
     @Override
@@ -411,12 +464,15 @@ public class XenoPilotSeatEntity extends Entity {
     @Override
     protected void readAdditionalSaveData(CompoundTag tag) {
         seatBlock = tag.contains("SeatBlock") ? BlockPos.of(tag.getLong("SeatBlock")) : null;
+        embeddedSeatBlock = tag.contains("EmbeddedSeatBlock")
+                ? BlockPos.of(tag.getLong("EmbeddedSeatBlock")) : null;
         controllerPos = tag.contains("Controller") ? BlockPos.of(tag.getLong("Controller")) : null;
     }
 
     @Override
     protected void addAdditionalSaveData(CompoundTag tag) {
         if (seatBlock != null) tag.putLong("SeatBlock", seatBlock.asLong());
+        if (embeddedSeatBlock != null) tag.putLong("EmbeddedSeatBlock", embeddedSeatBlock.asLong());
         if (controllerPos != null) tag.putLong("Controller", controllerPos.asLong());
     }
 }
